@@ -4,6 +4,13 @@ All notable changes to this project are listed here. The version number lives on
 `custom_components/dpmk/manifest.json`. While the number starts with 0, new features may still
 change how things work.
 
+## 0.4.6 - 2026-11-28
+
+- **Clear button on the route card**: a red ✕ under the swap button empties the start, the destination and the
+  result, and the card forgets the last route on this device. It shows only when something is chosen. The mode,
+  the time, the walk switch and the favourites stay. Default stops from the card settings (`from_stop`,
+  `to_stop`) come back the next time the card opens.
+
 ## 0.4.5 - 2026-11-25
 
 - **Favourites row wraps** onto more lines instead of scrolling sideways, so the "+ Uložiť" and edit buttons are

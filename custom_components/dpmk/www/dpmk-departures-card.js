@@ -29,6 +29,7 @@
       route_pick_from: "Vyberte začiatok",
       route_pick_to: "Vyberte cieľ",
       route_swap: "Vymeniť začiatok a cieľ",
+      route_clear: "Vymazať trasu",
       route_now: "Teraz",
       route_depart: "Odchod",
       route_arrive: "Príchod",
@@ -115,6 +116,7 @@
       route_pick_from: "Choose start",
       route_pick_to: "Choose destination",
       route_swap: "Swap start and destination",
+      route_clear: "Clear route",
       route_now: "Now",
       route_depart: "Depart",
       route_arrive: "Arrive",
@@ -1022,8 +1024,11 @@
                            width:100%; min-width:0; outline:none; }
             .field input[aria-invalid="true"] { text-decoration:underline wavy var(--error-color, #e53935); }
             button { font:inherit; color:var(--primary-text-color); cursor:pointer; }
+            .side { display:grid; gap:8px; }
             .icon { width:40px; height:40px; border-radius:50%; border:1px solid var(--divider-color);
                     background:var(--card-background-color); font-size:18px; }
+            .icon[data-clear] { color:var(--error-color,#e53935); border-color:var(--error-color,#e53935); }
+            .icon[hidden] { display:none; }
             .when { display:flex; gap:6px; padding:2px 16px 10px; flex-wrap:wrap; align-items:center; }
             .when button { background:transparent; border:1px solid var(--divider-color); border-radius:999px; padding:4px 12px; }
             .when button[aria-pressed="true"] { background:var(--primary-color); border-color:var(--primary-color);
@@ -1086,7 +1091,10 @@
               <label class="field"><span class="lf"></span><input data-f="from" list="stops" autocomplete="off" spellcheck="false"></label>
               <label class="field"><span class="lt"></span><input data-f="to" list="stops" autocomplete="off" spellcheck="false"></label>
             </div>
-            <button type="button" class="icon" data-swap>\u21c5</button>
+            <div class="side">
+              <button type="button" class="icon" data-swap>\u21c5</button>
+              <button type="button" class="icon" data-clear hidden>\u2715</button>
+            </div>
           </div>
           <datalist id="stops"></datalist>
           <div class="when" role="group">
@@ -1111,6 +1119,7 @@
         if (!b) return;
         if (b.dataset.m) this._set({ mode: b.dataset.m });
         else if (b.hasAttribute("data-swap")) this._set({ from: this._state.to, to: this._state.from });
+        else if (b.hasAttribute("data-clear")) this._set({ from: "", to: "" });
         else if (b.hasAttribute("data-walk")) this._set({ walk: !this._state.walk, walkSet: true });
       });
       // favourites: buttons carry data-fa (the action) and data-id (which favourite)
@@ -1338,6 +1347,10 @@
       const swap = q("[data-swap]");
       swap.setAttribute("aria-label", t("route_swap"));
       swap.title = t("route_swap");
+      const clear = q("[data-clear]");
+      clear.setAttribute("aria-label", t("route_clear"));
+      clear.title = t("route_clear");
+      clear.hidden = !(this._state.from || this._state.to);
       for (const b of this._root.querySelectorAll("[data-m]")) {
         b.textContent = t(`route_${b.dataset.m}`);
         b.setAttribute("aria-pressed", String(this._state.mode === b.dataset.m));
