@@ -4,6 +4,12 @@ All notable changes to this project are listed here. The version number lives on
 `custom_components/dpmk/manifest.json`. While the number starts with 0, new features may still
 change how things work.
 
+## 0.4.7 - 2026-11-28
+
+- **Fix: the clear button (✕) now shows every time.** It appeared only when a saved route was loaded, not after
+  choosing stops in the fields. The same fix makes the "+ Uložiť" favourite button show as soon as both stops
+  are chosen.
+
 ## 0.4.6 - 2026-11-28
 
 - **Clear button on the route card**: a red ✕ under the swap button empties the start, the destination and the

@@ -1333,8 +1333,16 @@
       this._state = { ...this._state, ...change };
       this._save();
       if (sync) this._sync();
+      else this._light();
       clearTimeout(this._debounce);
       this._debounce = setTimeout(() => this._search(), 250);
+    }
+
+    /* what must follow a change of the stops even when the fields are not redrawn (the person is typing in them) */
+    _light() {
+      if (!this._root || !this._state) return;
+      this._root.querySelector("[data-clear]").hidden = !(this._state.from || this._state.to);
+      this._renderFavs();
     }
 
     _sync() {
