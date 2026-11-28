@@ -4,6 +4,11 @@ All notable changes to this project are listed here. The version number lives on
 `custom_components/dpmk/manifest.json`. While the number starts with 0, new features may still
 change how things work.
 
+## 0.4.8 - 2026-11-28
+
+- **The clear button (✕) is always visible** under the swap button, so a route can be cleared at any time. It
+  also works with only one stop chosen, and it empties a field holding text that is not a stop.
+
 ## 0.4.7 - 2026-11-28
 
 - **Fix: the clear button (✕) now shows every time.** It appeared only when a saved route was loaded, not after
