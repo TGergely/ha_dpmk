@@ -14,7 +14,7 @@ from homeassistant.util import dt as dt_util
 
 from .api import DpmkApi, Pattern, Route
 from .const import CONF_SCHOOL_MODE, DEFAULT_WALK_M, DOMAIN, MAX_WALK_M, SCHEDULE_TTL_SECONDS, SCHOOL_AUTO
-from .planner import WALK_METERS_PER_MINUTE, Connection, Network, Tables, estimate_arrivals, plan_route
+from .planner import HORIZON, WALK_METERS_PER_MINUTE, Connection, Network, Tables, estimate_arrivals, plan_route
 from .schedule import day_type_for, index_vehicles
 from .stops import Catalog, sort_key
 
@@ -24,6 +24,8 @@ NETWORK_VERSION = 1
 WALK_RADIUS_M = 250  # stops this close count as one place for a change
 SEARCH_BACK = timedelta(hours=3)  # "arrive by" looks for departures this long before the wanted time
 MAX_ROWS = 8
+MAX_CHANGES = 2  # lines are chained up to three; two changes are tried only when fewer give nothing
+LATER_HORIZON = timedelta(hours=72)  # when nothing leaves soon: look this far ahead for the next connections
 
 
 class RoutingError(Exception):
@@ -137,9 +139,14 @@ class Router:
         tables = {dtype: dict(rows) for dtype, rows in page.tables.items()}
         if not any(tables.values()) and len(pattern.stops) >= 2 and stop_id == pattern.stops[-1][0]:
             # the last stop has no times of its own: work them out from the stops before it
-            previous = await self.table(pattern, pattern.stops[-2][0])
-            before = await self.table(pattern, pattern.stops[-3][0]) if len(pattern.stops) >= 3 else None
-            tables = estimate_arrivals(previous, before)
+            # (a last stop that is listed twice in a row, as on lines RA8 and 51, counts once)
+            earlier = [s for s, _ in pattern.stops]
+            while earlier and earlier[-1] == stop_id:
+                earlier.pop()
+            if earlier:
+                previous = await self.table(pattern, earlier[-1])
+                before = await self.table(pattern, earlier[-2]) if len(earlier) >= 2 else None
+                tables = estimate_arrivals(previous, before)
         self._tables[key] = (time.monotonic() + SCHEDULE_TTL_SECONDS, tables)
         return tables
 
@@ -188,9 +195,14 @@ class Router:
     # ---- the search ------------------------------------------------------------------------
 
     async def plan(
-        self, start: str, end: str, mode: str = "now", at: str | None = None, limit: int = 4, walk: int = DEFAULT_WALK_M
+        self, start: str, end: str, mode: str = "now", at: str | None = None, limit: int = 4, walk: int = DEFAULT_WALK_M,
+        deep: bool = True,
     ) -> dict:
-        """The next connections. `walk`: metres one may walk to a nearby stop at the start and the end."""
+        """The next connections. `walk`: metres one may walk to a nearby stop at the start and the end.
+
+        deep: when nothing is found, also try two changes and look several days ahead (the card does;
+        the saved-route sensors poll often and keep the quick search).
+        """
         if start == end:
             raise RoutingError("same_stop")
         if self.catalog.get(start) is None or self.catalog.get(end) is None:
@@ -207,12 +219,22 @@ class Router:
         walk = max(0, min(MAX_WALK_M, int(walk)))
         start_walk = {s: m for s, m in self._near(start, walk) if s != end} if walk else None
         end_walk = {s: m for s, m in self._near(end, walk) if s != start} if walk else None
-        try:
-            found = await plan_route(
+
+        async def search(horizon: timedelta) -> list[Connection]:
+            return await plan_route(
                 network, self.table, [start], [end], search_from, school,
                 limit=40 if mode == "arrive" else limit, neighbours=self._neighbours,
-                start_walk=start_walk, end_walk=end_walk,
+                start_walk=start_walk, end_walk=end_walk, changes=MAX_CHANGES if deep else 1, horizon=horizon,
             )
+
+        later = looked_ahead = False
+        try:
+            found = await search(HORIZON)
+            if deep and not found and mode != "arrive":
+                # nothing soon: the next connections, up to a few days ahead (a line may run only on weekdays)
+                looked_ahead = True
+                found = await search(LATER_HORIZON)
+                later = bool(found)
         except RoutingError:
             raise
         except Exception as err:
@@ -228,6 +250,8 @@ class Router:
             "to": self.stop_name(end),
             "mode": mode,
             "searched": target.isoformat(),
+            "later": later,  # the connections are beyond the usual window (nothing in the next hours)
+            "looked_ahead": looked_ahead,  # a search over several days was made
             "connections": [self._describe(c, delays, colors) for c in found],
         }
 

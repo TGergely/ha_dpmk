@@ -21,6 +21,8 @@ WALK_METERS_PER_MINUTE = 70
 MAX_TRANSFER_PLANS = 12  # candidate line pairs whose times are looked up in one search
 HORIZON = timedelta(hours=6)  # how far ahead a search looks for departures
 DIRECT_ENOUGH = 3  # with this many direct trips, no trips with a change are looked for
+MAX_TWO_PLANS = 16  # candidate line triples whose times are looked up when two changes are needed
+PER_STOP = 4  # candidates kept per stop while the two-change plans are built
 
 # {day type: {trip id: minutes since midnight}} for one pattern at one stop
 Tables = dict[str, dict[str, int]]
@@ -163,11 +165,93 @@ class Network:
             changing = changing[:max_plans]
         return direct + changing
 
+    def two_changes(
+        self,
+        starts: list[str],
+        ends: list[str],
+        neighbours: Neighbours | None = None,
+        max_plans: int | None = MAX_TWO_PLANS,
+        walk_start: dict[str, int] | None = None,
+        walk_end: dict[str, int] | None = None,
+    ) -> list[Plan]:
+        """Line combinations with two changes (three lines), cheapest first.
 
-def _service_days(now: datetime, school_mode: str) -> list[tuple[int, datetime, str]]:
+        Meant for when nothing is found with at most one change. With a limit, the cheapest few ways
+        to reach each stop are kept and one plan per line triple is returned.
+        """
+        ws, we = walk_start or {}, walk_end or {}
+        limited = max_plans is not None
+
+        def hops(stop: str) -> list[tuple[str, int]]:
+            return [(stop, 0)] + (list(neighbours(stop)) if neighbours else [])
+
+        # boards[x2]: ways to stand at x2 after a first ride: (cost, line, start stop, alight stop, walk)
+        boards: dict[str, list[tuple]] = {}
+        for a in starts:
+            for p1 in self.at.get(a, ()):
+                ids = self.stop_ids(p1)
+                first = self.positions[p1][a][0]
+                for j in range(first + 1, len(ids)):
+                    for x2, walk in hops(ids[j]):
+                        boards.setdefault(x2, []).append((j - first + ws.get(a, 0) + walk, p1, a, ids[j], walk))
+        # landings[y2]: ways to finish from y2 on a third ride: (cost, line, end stop)
+        landings: dict[str, list[tuple]] = {}
+        for b in ends:
+            for p3 in self.at.get(b, ()):
+                ids = self.stop_ids(p3)
+                for j, y2 in enumerate(ids):
+                    if self.positions[p3][y2][0] != j:
+                        continue
+                    pb = self.after(p3, b, y2)
+                    if pb is not None:
+                        landings.setdefault(y2, []).append((pb - j + we.get(b, 0), p3, b))
+        if limited:
+            boards = {s: sorted(v, key=lambda e: e[0])[:PER_STOP] for s, v in boards.items()}
+            landings = {s: sorted(v, key=lambda e: e[0])[:PER_STOP] for s, v in landings.items()}
+
+        plans: dict[tuple, Plan] = {}
+        for p2 in range(len(self.patterns)):
+            ids = self.stop_ids(p2)
+            where = self.positions[p2]
+            for i, x2 in enumerate(ids):
+                if x2 not in boards or where[x2][0] != i:
+                    continue
+                for k in range(i + 1, len(ids)):
+                    y1 = ids[k]
+                    if self.after(p2, y1, x2) != k:
+                        continue
+                    for y2, w2 in hops(y1):
+                        if y2 not in landings:
+                            continue
+                        for c1, p1, a, x1, w1 in boards[x2]:
+                            if p1 == p2 and w1 == 0:
+                                continue
+                            for c3, p3, b in landings[y2]:
+                                if p3 == p2 and w2 == 0:
+                                    continue
+                                key = ((p1, a, x1), (p2, x2, y1), (p3, y2, b))
+                                cost = c1 + (k - i) + w2 + c3
+                                triple = key if not limited else tuple(leg[0] for leg in key)
+                                old = plans.get(triple)
+                                if old is None or cost < old.cost:
+                                    plans[triple] = Plan(key, (w1, w2), cost)
+        ranked = sorted(plans.values(), key=lambda p: (p.cost, p.legs))
+        return ranked[:max_plans] if limited else ranked
+
+
+def _best_arrivals(trips: list[Leg]) -> list[int]:
+    """best[k]: among trips[k:], the one that arrives first (the earlier departure on a tie)."""
+    best = [0] * len(trips)
+    for k in range(len(trips) - 1, -1, -1):
+        best[k] = k if k == len(trips) - 1 or trips[k].arrive <= trips[best[k + 1]].arrive else best[k + 1]
+    return best
+
+
+def _service_days(now: datetime, school_mode: str, horizon: timedelta = HORIZON) -> list[tuple[int, datetime, str]]:
     midnight = now.replace(hour=0, minute=0, second=0, microsecond=0)
     out = []
-    for offset in (-1, 0, 1):
+    # yesterday (trips past midnight), today, and as many days ahead as the search reaches
+    for offset in range(-1, int((horizon + timedelta(hours=7)) / timedelta(days=1)) + 2):
         day = midnight + timedelta(days=offset)
         out.append((offset, day, day_type_for(day.date(), school_mode)))
     return out
@@ -221,14 +305,16 @@ def combine(
     limit: int = 5,
     walk_start: dict[str, int] | None = None,
     walk_end: dict[str, int] | None = None,
+    horizon: timedelta = HORIZON,
 ) -> list[Connection]:
     """Turn plans plus timetables into connections: the useful ones, soonest first.
 
     walk_start / walk_end: minutes to walk from where you start to a stop, and from a stop to where
     you are going. You must reach the first stop in time, and the arrival includes the last walk.
+    horizon: how far ahead the first vehicle may leave.
     """
-    days = _service_days(now, school_mode)
-    earliest, latest = now - timedelta(minutes=1), now + HORIZON
+    days = _service_days(now, school_mode, horizon)
+    earliest, latest = now - timedelta(minutes=1), now + horizon
     ws, we = walk_start or {}, walk_end or {}
     found: list[Connection] = []
     for plan in plans:
@@ -241,27 +327,26 @@ def combine(
             ):
                 found.append(Connection((leg,), (), wa, wb))
             continue
-        (i1, a, x1), (i2, x2, b) = plan.legs
-        walk = plan.walk[0]
-        wa, wb = ws.get(a, 0), we.get(b, 0)
-        first = _trips(
-            network.patterns[i1], a, x1, tables[(i1, a)], tables[(i1, x1)], days,
-            earliest + timedelta(minutes=wa), latest,
-        )
-        second = _trips(
-            network.patterns[i2], x2, b, tables[(i2, x2)], tables[(i2, b)], days,
-            earliest - timedelta(hours=1), latest + timedelta(hours=3),
-        )
-        departs = [leg.depart for leg in second]
-        # best[k]: among second[k:], the trip that arrives first (the earlier departure on a tie)
-        best: list[int] = [0] * len(second)
-        for k in range(len(second) - 1, -1, -1):
-            best[k] = k if k == len(second) - 1 or second[k].arrive <= second[best[k + 1]].arrive else best[k + 1]
-        for leg in first:
-            ready = leg.arrive + timedelta(minutes=walk + MIN_TRANSFER)
-            k = bisect_left(departs, ready)
-            if k < len(second):
-                found.append(Connection((leg, second[best[k]]), (walk,), wa, wb))
+        wa, wb = ws.get(plan.legs[0][1], 0), we.get(plan.legs[-1][2], 0)
+        rides: list[list[Leg]] = []
+        for n, (index, a, b) in enumerate(plan.legs):
+            lo = earliest + timedelta(minutes=wa) if n == 0 else earliest - timedelta(hours=1)
+            rides.append(_trips(
+                network.patterns[index], a, b, tables[(index, a)], tables[(index, b)], days,
+                lo, latest + timedelta(hours=3 * n),
+            ))
+        departs = [[leg.depart for leg in trips] for trips in rides]
+        best = [_best_arrivals(trips) for trips in rides]
+        for leg in rides[0]:
+            chain = [leg]
+            for n in range(1, len(rides)):
+                ready = chain[-1].arrive + timedelta(minutes=plan.walk[n - 1] + MIN_TRANSFER)
+                k = bisect_left(departs[n], ready)
+                if k >= len(rides[n]):
+                    break
+                chain.append(rides[n][best[n][k]])
+            else:
+                found.append(Connection(tuple(chain), plan.walk, wa, wb))
     # the same vehicles reached by two plans count once
     unique = {
         tuple((l.pattern.line_id, l.pattern.direction, l.trip, l.day_offset, l.board, l.alight) for l in c.legs): c
@@ -298,12 +383,16 @@ async def plan_route(
     concurrency: int = 3,
     start_walk: dict[str, int] | None = None,
     end_walk: dict[str, int] | None = None,
+    changes: int = 1,
+    horizon: timedelta = HORIZON,
 ) -> list[Connection]:
     """The next connections from one of `starts` to one of `ends` (a stop can have several poles).
 
     start_walk / end_walk: other stops you could walk to at the start, or from at the end, with the
     minutes it takes. They are looked at only when the plain search finds fewer than DIRECT_ENOUGH
     connections (or with transfers="always").
+    changes: the most changes to look for. Two are tried only when nothing is found with fewer.
+    horizon: how far ahead the first vehicle may leave.
     """
     sem = asyncio.Semaphore(concurrency)
     tables: dict[tuple[int, str], Tables] = {}
@@ -319,7 +408,7 @@ async def plan_route(
 
     direct = network.candidates(starts, ends, transfers=False)
     await fetch(direct)
-    found = combine(network, direct, tables, now, school_mode, limit)
+    found = combine(network, direct, tables, now, school_mode, limit, horizon=horizon)
     walking = bool(start_walk or end_walk)
     if (transfers == "never" and not walking) or (transfers == "auto" and len(found) >= DIRECT_ENOUGH):
         return found
@@ -331,4 +420,14 @@ async def plan_route(
         walk_start=ws, walk_end=we,
     )
     await fetch(every)
-    return combine(network, every, tables, now, school_mode, limit, ws, we)
+    found = combine(network, every, tables, now, school_mode, limit, ws, we, horizon)
+    if found or changes < 2 or transfers == "never":
+        return found
+    # nothing with one change: three lines (two changes)
+    two = await asyncio.to_thread(  # a second or so of work: not on the event loop
+        network.two_changes, list(ws), list(we), neighbours, None if max_plans is None else MAX_TWO_PLANS, ws, we,
+    )
+    if not two:
+        return found
+    await fetch(two)
+    return combine(network, two, tables, now, school_mode, limit, ws, we, horizon)

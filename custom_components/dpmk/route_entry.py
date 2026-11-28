@@ -58,7 +58,7 @@ class RouteCoordinator(DataUpdateCoordinator[dict]):
 
     async def _async_update_data(self) -> dict:
         try:
-            return await self.router.plan(self.from_id, self.to_id, "now", None, self.count, self.walk)
+            return await self.router.plan(self.from_id, self.to_id, "now", None, self.count, self.walk, deep=False)
         except RoutingError as err:
             raise UpdateFailed(f"No route search possible: {err.code}") from err
         except Exception as err:

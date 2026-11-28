@@ -309,6 +309,143 @@ def test_a_trip_to_the_last_stop_is_found_with_an_estimated_arrival():
     assert len(got) == 1 and got[0].arrive - got[0].depart == timedelta(minutes=13)  # 1509 + gap 4 = 1513
 
 
+def small_world(rng):
+    stops = [str(100 + i) for i in range(8)]
+    patterns, trips = [], []
+    for pi in range(6):
+        seq = rng.sample(stops, rng.randint(2, 4))
+        patterns.append(
+            Pattern(str(40000 + pi), str(pi + 1), "A", str(pi % 2), f"Dest {pi}",
+                    tuple((s, str(k + 1)) for k, s in enumerate(seq)))
+        )
+        by_type = {}
+        for dtype in DAY_TYPES:
+            rows = []
+            for k in range(rng.choice([0, 3, 5])):
+                t, times = rng.randint(240, 1500), []
+                for _ in seq:
+                    times.append(t)
+                    t += rng.randint(1, 6)
+                rows.append((f"{pi}-{k}", times))
+            by_type[dtype] = rows
+        trips.append(by_type)
+    return stops, patterns, trips
+
+
+def reference_two_changes(patterns, trips, starts, ends, now, school_mode, limit, neighbours=None):
+    """Every combination of three vehicle trips, then the same filtering."""
+    midnight = now.replace(hour=0, minute=0, second=0, microsecond=0)
+    earliest, latest = now - timedelta(minutes=1), now + planner.HORIZON
+    by_board = {}
+    for pi, pattern in enumerate(patterns):
+        ids = [s for s, _ in pattern.stops]
+        for offset in (-1, 0, 1):
+            day = midnight + timedelta(days=offset)
+            for trip, times in trips[pi][day_type_for(day.date(), school_mode)]:
+                for i in range(len(ids)):
+                    for j in range(i + 1, len(ids)):
+                        by_board.setdefault(ids[i], []).append(planner.Leg(
+                            pattern, ids[i], ids[j], day + timedelta(minutes=times[i]),
+                            day + timedelta(minutes=times[j]), trip, offset))
+    hops = lambda stop: [(stop, 0)] + (list(neighbours(stop)) if neighbours else [])
+    minutes = lambda n: timedelta(minutes=n)
+    found = []
+    for a in starts:
+        for l1 in by_board.get(a, ()):
+            if not earliest <= l1.depart <= latest:
+                continue
+            for x2, w1 in hops(l1.alight):
+                for l2 in by_board.get(x2, ()):
+                    if l2.pattern is l1.pattern and w1 == 0:
+                        continue
+                    if not (l2.depart >= l1.arrive + minutes(w1 + MIN_TRANSFER)
+                            and earliest - timedelta(hours=1) <= l2.depart <= latest + timedelta(hours=3)):
+                        continue
+                    for y2, w2 in hops(l2.alight):
+                        for l3 in by_board.get(y2, ()):
+                            if l3.alight not in ends or (l3.pattern is l2.pattern and w2 == 0):
+                                continue
+                            if (l3.depart >= l2.arrive + minutes(w2 + MIN_TRANSFER)
+                                    and earliest - timedelta(hours=1) <= l3.depart <= latest + timedelta(hours=6)):
+                                found.append(planner.Connection((l1, l2, l3), (w1, w2), 0, 0))
+    unique = {tuple((l.pattern.line_id, l.trip, l.day_offset, l.board, l.alight) for l in c.legs): c for c in found}
+    pool = list(unique.values())
+    good = [c for c in pool if not planner._dominated(c, pool)]
+    good.sort(key=lambda c: (c.depart, c.arrive, len(c.legs), [(l.pattern.line_id, l.trip, l.board, l.alight) for l in c.legs]))
+    return planner.dedupe(good)[:limit]
+
+
+@pytest.mark.parametrize("walking", [False, True])
+def test_two_changes_agree_with_brute_force(walking):
+    exercised = 0
+    for seed in range(120):
+        rng = random.Random(500 + seed)
+        stops, patterns, trips = small_world(rng)
+        near = {s: [(o, rng.randint(1, 5)) for o in rng.sample(stops, 2) if o != s] for s in stops} if walking else None
+        neighbours = (lambda s: near[s]) if walking else None
+        network, source = Network(patterns), make_source(patterns, trips)
+        a, b = rng.sample(stops, 2)
+        for now in (MOMENTS[0], MOMENTS[2]):
+            one = reference(patterns, trips, {a}, {b}, now, "auto", 50, neighbours=neighbours)
+            want = one or reference_two_changes(patterns, trips, {a}, {b}, now, "auto", 50, neighbours)
+            got = run(plan_route(network, source, [a], [b], now, "auto", 50, neighbours=neighbours,
+                                 transfers="always", max_plans=None, changes=2))
+            assert signature(got) == signature(want), (seed, now, walking)
+            if not one and want:
+                exercised += 1
+                assert all(c.transfers == 2 for c in got)
+    assert exercised >= 3  # the check really met cases that need two changes
+
+
+def three_line_world():
+    """A-B on line 1, B-C on line 2, C-D on line 3: A to D needs two changes."""
+    p1 = Pattern("40001", "1", "A", "0", "B", (("A", "1"), ("B", "2")))
+    p2 = Pattern("40002", "2", "A", "0", "C", (("B", "1"), ("C", "2")))
+    p3 = Pattern("40003", "3", "A", "0", "D", (("C", "1"), ("D", "2")))
+    t1 = [(f"t{k}", [600 + 20 * k, 610 + 20 * k]) for k in range(4)]
+    t2 = [(f"u{k}", [615 + 20 * k, 625 + 20 * k]) for k in range(4)]
+    t3 = [(f"v{k}", [630 + 20 * k, 640 + 20 * k]) for k in range(4)]
+    return [p1, p2, p3], [{d: t for d in DAY_TYPES} for t in (t1, t2, t3)]
+
+
+def test_two_changes_are_tried_only_when_one_is_not_enough():
+    patterns, trips = three_line_world()
+    network, source = Network(patterns), make_source(patterns, trips)
+    now = datetime(2026, 10, 23, 9, 55, tzinfo=TZ)
+    assert run(plan_route(network, source, ["A"], ["D"], now, "school", 3)) == []  # one change: not possible
+    got = run(plan_route(network, source, ["A"], ["D"], now, "school", 3, changes=2))
+    first = got[0]
+    assert [l.pattern.line for l in first.legs] == ["1", "2", "3"] and first.transfers == 2
+    assert [l.depart.strftime("%H:%M") for l in first.legs] == ["10:00", "10:15", "10:30"]
+    assert first.arrive.strftime("%H:%M") == "10:40"
+    assert all(b.depart - a.arrive >= timedelta(minutes=MIN_TRANSFER) for a, b in zip(first.legs, first.legs[1:]))
+    # with a connection that needs one change, the third line is never looked at
+    source.calls.clear()
+    assert run(plan_route(network, source, ["A"], ["C"], now, "school", 3, changes=2))[0].transfers == 1
+    assert "40003" not in {line for line, _ in source.calls}
+
+
+def test_two_change_plans_are_limited():
+    rng = random.Random(9)
+    stops, patterns, trips = make_world(rng, n_stops=14, n_patterns=24)
+    network = Network(patterns)
+    for a in stops[:3]:
+        for b in stops[-3:]:
+            assert len(network.two_changes([a], [b])) <= planner.MAX_TWO_PLANS
+
+
+def test_a_longer_horizon_finds_the_next_days():
+    # a line that runs on a free day only: asked on a school day it has nothing for six hours
+    p = Pattern("40001", "1", "A", "0", "B", (("A", "1"), ("B", "2")))
+    trips = [{"school": [], "holidays": [], "free": [("t", [600, 610])]}]
+    network, source = Network([p]), make_source([p], trips)
+    now = datetime(2026, 10, 23, 12, 0, tzinfo=TZ)  # Friday, school day
+    assert run(plan_route(network, source, ["A"], ["B"], now, "school", 3)) == []
+    got = run(plan_route(network, source, ["A"], ["B"], now, "school", 3, horizon=timedelta(hours=72)))
+    assert got and got[0].depart > now + planner.HORIZON
+    assert [c.depart.strftime("%a %H:%M") for c in got][:2] == ["Sat 10:00", "Sun 10:00"]
+
+
 LINE_PAGE = """
 <h1>Linka <span class="line line--type-A line--name-35">35</span></h1>
 <table><thead><tr><th><i></i>Staré mesto, Nám. osloboditeľov</th></tr></thead><tbody>

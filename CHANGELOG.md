@@ -4,6 +4,19 @@ All notable changes to this project are listed here. The version number lives on
 `custom_components/dpmk/manifest.json`. While the number starts with 0, new features may still
 change how things work.
 
+## 0.4.9 - 2026-11-28
+
+- **Two changes.** When a search with at most one change finds nothing, the planner now also looks for trips with
+  two changes (three lines), so more pairs of stops have a route.
+- **Next connections when nothing leaves soon.** When there is no connection in the next 6 hours, the card shows
+  the next ones up to 3 days ahead (a line may run only on weekdays or at weekends), with the day on each row.
+  The saved-route sensors keep their quick search.
+- **Search without diacritics.** The start and destination fields find stops whatever the accents (`kosice`,
+  `heringes`), with a new suggestion list that works with the mouse, touch and the keyboard. A part of a name that
+  fits only one stop is accepted when you leave the field.
+- **Fix: lines RA8 and 51.** They list their last stop twice, which made every search through them fail with
+  "planner not available". They work now.
+
 ## 0.4.8 - 2026-11-28
 
 - **The clear button (✕) is always visible** under the swap button, so a route can be cleared at any time. It

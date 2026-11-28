@@ -37,6 +37,8 @@
       route_pick: "Vyberte zastávku, odkiaľ a kam idete.",
       route_loading: "Hľadám spojenie…",
       route_none: "Žiadne spojenie v najbližších 6 hodinách",
+      route_none_days: "Žiadne spojenie sa nenašlo ani v najbližších dňoch",
+      route_later: "Nič v najbližších 6 hodinách. Najbližšie spojenia:",
       route_hint: "Skúste neskorší čas alebo iné zastávky.",
       route_best: "najskôr v cieli",
       route_change: "Prestup",
@@ -124,6 +126,8 @@
       route_pick: "Choose the stop you start from and the one you go to.",
       route_loading: "Looking for a connection…",
       route_none: "No connection in the next 6 hours",
+      route_none_days: "No connection found in the next days either",
+      route_later: "Nothing in the next 6 hours. Next connections:",
       route_hint: "Try a later time or other stops.",
       route_best: "earliest arrival",
       route_change: "Change",
@@ -222,6 +226,13 @@
       /[&<>"']/g,
       (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[c]
     );
+
+  // text for comparing names: no accents, no capitals ("Košice" = "kosice")
+  const fold = (value) =>
+    String(value ?? "")
+      .normalize("NFD")
+      .replace(/[̀-ͯ]/g, "")
+      .toLowerCase();
 
   /* ------------------------------------------------------------------ */
   /* Line filter shared by both cards: a bus/tram switch plus one chip   */
@@ -991,11 +1002,11 @@
         this._stops = stops;
         this._byId = new Map(stops.map((s) => [s.id, s]));
         this._byText = new Map();
+        this._keys = stops.map((s) => ({ id: s.id, label: s.label, name: fold(s.name), key: fold(s.label) }));
         const names = new Map();
-        for (const s of stops) names.set(s.name.toLowerCase(), (names.get(s.name.toLowerCase()) || []).concat(s.id));
+        for (const k of this._keys) names.set(k.name, (names.get(k.name) || []).concat(k.id));
         for (const [name, ids] of names) if (ids.length === 1) this._byText.set(name, ids[0]);
-        for (const s of stops) this._byText.set(s.label.toLowerCase(), s.id);
-        this._root.querySelector("datalist").innerHTML = stops.map((s) => `<option value="${esc(s.label)}"></option>`).join("");
+        for (const k of this._keys) this._byText.set(k.key, k.id);
         this._sync();
       } catch (e) {
         this._stops = null; // the integration is not loaded (yet): the search shows why
@@ -1015,7 +1026,14 @@
           <style>
             ${BADGE_CSS}
             .form { padding:0 16px 8px; display:grid; grid-template-columns:1fr 40px; gap:8px; align-items:center; }
-            .fields { display:grid; gap:8px; }
+            .fields { display:grid; gap:8px; position:relative; }
+            .sug { position:absolute; left:0; right:0; z-index:5; max-height:240px; overflow:auto; margin:0; padding:4px 0;
+                   list-style:none; background:var(--card-background-color); border:1px solid var(--divider-color);
+                   border-radius:10px; box-shadow:0 6px 18px rgba(0,0,0,.35); }
+            .sug[hidden] { display:none; }
+            .sug li { padding:8px 12px; cursor:pointer; }
+            .sug li:hover, .sug li[aria-selected="true"] { background:var(--secondary-background-color); }
+            .sug li[aria-selected="true"] { outline:2px solid var(--primary-color); outline-offset:-2px; }
             .field { display:flex; align-items:center; gap:8px; border:1px solid var(--divider-color); border-radius:10px;
                      padding:2px 10px; background:var(--secondary-background-color); }
             .field:focus-within { outline:2px solid var(--primary-color); }
@@ -1080,6 +1098,7 @@
             .empty { margin:6px 16px 8px; padding:14px; border:1px dashed var(--divider-color); border-radius:12px;
                      color:var(--secondary-text-color); }
             .foot { padding:2px 16px 0; font-size:12px; color:var(--secondary-text-color); }
+            .notice { margin:0 16px 8px; font-size:13px; color:var(--secondary-text-color); }
             ha-card { padding-bottom:10px; }
           </style>
           <div class="favs" role="group" hidden></div>
@@ -1087,15 +1106,15 @@
           <div class="fundo" hidden aria-live="polite"></div>
           <div class="form">
             <div class="fields">
-              <label class="field"><span class="lf"></span><input data-f="from" list="stops" autocomplete="off" spellcheck="false"></label>
-              <label class="field"><span class="lt"></span><input data-f="to" list="stops" autocomplete="off" spellcheck="false"></label>
+              <label class="field"><span class="lf"></span><input data-f="from" role="combobox" aria-autocomplete="list" aria-controls="sug" aria-expanded="false" autocomplete="off" spellcheck="false"></label>
+              <label class="field"><span class="lt"></span><input data-f="to" role="combobox" aria-autocomplete="list" aria-controls="sug" aria-expanded="false" autocomplete="off" spellcheck="false"></label>
+              <ul class="sug" id="sug" role="listbox" hidden></ul>
             </div>
             <div class="side">
               <button type="button" class="icon" data-swap>\u21c5</button>
               <button type="button" class="icon" data-clear>\u2715</button>
             </div>
           </div>
-          <datalist id="stops"></datalist>
           <div class="when" role="group">
             <button type="button" data-m="now"></button>
             <button type="button" data-m="depart"></button>
@@ -1108,7 +1127,43 @@
         </ha-card>`;
       this._card = this._root.querySelector("ha-card");
       const root = this._root;
-      root.addEventListener("input", (ev) => ev.target.dataset?.f && this._pick(ev.target, false));
+      root.addEventListener("input", (ev) => {
+        if (!ev.target.dataset?.f) return;
+        this._pick(ev.target, false);
+        this._suggest(ev.target);
+      });
+      root.addEventListener("focusin", (ev) => ev.target.dataset?.f && this._suggest(ev.target));
+      root.addEventListener("focusout", (ev) => {
+        if (ev.target.dataset?.f) setTimeout(() => !this._root.activeElement?.dataset?.f && this._closeSuggest(), 120);
+      });
+      // pressing a suggestion must not take the focus away from the field before it is chosen
+      root.addEventListener("mousedown", (ev) => {
+        const li = ev.target.closest?.(".sug li");
+        if (!li) return;
+        ev.preventDefault();
+        this._chooseSuggest(li.dataset.id);
+      });
+      root.addEventListener("keydown", (ev) => {
+        const input = ev.target;
+        if (!input.dataset?.f) return;
+        const box = this._root.querySelector(".sug");
+        const items = box.hidden ? [] : [...box.querySelectorAll("li")];
+        if (ev.key === "Escape") return items.length && (ev.preventDefault(), this._closeSuggest());
+        if (ev.key === "ArrowDown" || ev.key === "ArrowUp") {
+          if (box.hidden) return this._suggest(input);
+          ev.preventDefault();
+          const next = (this._sugIndex + (ev.key === "ArrowDown" ? 1 : -1) + items.length) % items.length;
+          items.forEach((li, i) => li.setAttribute("aria-selected", String(i === next)));
+          this._sugIndex = next;
+          items[next].scrollIntoView({ block: "nearest" });
+          input.setAttribute("aria-activedescendant", items[next].id);
+        } else if (ev.key === "Enter" && items.length) {
+          ev.preventDefault();
+          const li = items[this._sugIndex >= 0 ? this._sugIndex : 0];
+          if (li && (this._sugIndex >= 0 || items.length === 1)) this._chooseSuggest(li.dataset.id);
+          else this._closeSuggest();
+        }
+      });
       root.addEventListener("change", (ev) => {
         if (ev.target.dataset?.f) this._pick(ev.target, true);
         else if (ev.target.type === "time" && ev.target.value) this._set({ time: ev.target.value });
@@ -1318,10 +1373,58 @@
       FavStore.set(own);
     }
 
+    /* the stops whose name contains what was typed, ignoring accents; names that start with it come first */
+    _matches(text) {
+      const q = fold(text).trim();
+      const list = this._keys || [];
+      if (!q) return list;
+      const starts = list.filter((k) => k.name.startsWith(q) || k.key.startsWith(q));
+      const rest = list.filter((k) => !starts.includes(k) && k.key.includes(q));
+      return starts.concat(rest);
+    }
+
+    _suggest(input) {
+      const box = this._root.querySelector(".sug");
+      const shown = this._matches(input.value).slice(0, 60);
+      this._sugFor = input;
+      this._sugIndex = -1;
+      if (!shown.length) return this._closeSuggest();
+      box.innerHTML = shown
+        .map((k, i) => `<li role="option" id="sug${i}" data-id="${esc(k.id)}">${esc(k.label)}</li>`)
+        .join("");
+      const field = input.closest(".field");
+      box.style.top = `${field.offsetTop + field.offsetHeight + 2}px`;
+      box.hidden = false;
+      input.setAttribute("aria-expanded", "true");
+    }
+
+    _closeSuggest() {
+      const box = this._root?.querySelector(".sug");
+      if (box) box.hidden = true;
+      for (const i of this._root?.querySelectorAll("[data-f]") || []) i.setAttribute("aria-expanded", "false");
+      this._sugIndex = -1;
+    }
+
+    _chooseSuggest(id) {
+      const input = this._sugFor;
+      if (!input || !this._byId?.get(id)) return;
+      input.value = this._label(id);
+      this._closeSuggest();
+      this._pick(input, true);
+    }
+
     _pick(input, commit) {
       const key = input.dataset.f;
-      const text = input.value.trim().toLowerCase();
-      const id = this._byText?.get(text);
+      const text = fold(input.value).trim();
+      let id = this._byText?.get(text);
+      if (!id && commit && text) {
+        // typed without the full name: take it when only one stop fits
+        const found = this._matches(text);
+        if (found.length === 1) {
+          id = found[0].id;
+          input.value = found[0].label;
+        }
+      }
       if (id) {
         input.removeAttribute("aria-invalid");
         if (this._state[key] !== id) this._set({ [key]: id }, false);
@@ -1432,11 +1535,21 @@
       const lang = pickLanguage(this._config, this._hass);
       const list = result.connections || [];
       if (!list.length) {
-        return this._show(`<div class="empty"><b>${esc(t("route_none"))}</b><br>${esc(t("route_hint"))}</div>`);
+        const none = result.looked_ahead ? "route_none_days" : "route_none";
+        return this._show(`<div class="empty"><b>${esc(t(none))}</b><br>${esc(t("route_hint"))}</div>`);
       }
       const earliest = list.length > 1 ? list.reduce((a, b) => (new Date(b.arrive) < new Date(a.arrive) ? b : a)) : null;
-      const today = new Date().toDateString();
+      const midnight = (d) => new Date(d.getFullYear(), d.getMonth(), d.getDate()).getTime();
+      // "tomorrow", or the weekday and date when it is further away
+      const dayLabel = (iso) => {
+        const days = Math.round((midnight(new Date(iso)) - midnight(new Date())) / 86400000);
+        if (days <= 0) return "";
+        if (days === 1) return t("route_tomorrow");
+        return new Date(iso).toLocaleDateString(lang === "en" ? "en-GB" : "sk-SK", { weekday: "short", day: "numeric", month: "numeric" });
+      };
+      const notice = result.later ? `<div class="notice">${esc(t("route_later"))}</div>` : "";
       this._show(
+        notice +
         list
           .map((c) => {
             const first = c.legs[0];
@@ -1476,7 +1589,8 @@
             ]
               .filter(Boolean)
               .join("<br>");
-            const day = new Date(c.depart).toDateString() !== today ? `<span class="tag">${esc(t("route_tomorrow"))}</span>` : "";
+            const dayText = dayLabel(c.depart);
+            const day = dayText ? `<span class="tag">${esc(dayText)}</span>` : "";
             const spoken = [
               `${clock(c.depart, lang)} \u2013 ${clock(c.arrive, lang)}`,
               `${c.minutes} min`,
