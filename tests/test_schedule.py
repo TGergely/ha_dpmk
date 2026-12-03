@@ -19,6 +19,7 @@ from custom_components.dpmk.schedule import (
     build_departures,
     classify_movement,
     day_type_for,
+    drop_repeats,
     index_vehicles,
     nearby_vehicles,
     offset_m,
@@ -142,6 +143,39 @@ def test_departures_are_sorted_and_not_in_the_past():
     deps = build_departures(routes, vehicles, now, "auto", 80)
     assert deps == sorted(deps, key=lambda d: d.expected)
     assert all(d.expected >= now - timedelta(seconds=30) for d in deps)
+
+
+def test_a_bus_passing_two_stops_of_the_place_is_listed_once():
+    # one line, one direction, two stops a minute apart: the same trips (same ids) on both timetables
+    near = Route("40035", "35", "A", "Exnarova", "3", "0")
+    next_stop = Route("40035", "35", "A", "Exnarova", "4", "0")
+    ids = [("1", 0), ("2", 0), ("3", 0)]
+    at_first = Timetable([], {"school": [("1", 600), ("2", 630), ("3", 660)], "holidays": [], "free": []})
+    at_second = Timetable([], {"school": [("1", 601), ("2", 631), ("3", 661)], "holidays": [], "free": []})
+    now = datetime(2026, 10, 23, 9, 50, tzinfo=TZ)  # a Friday
+    rows = build_departures([(near, at_first, None)], [], now, "school", 8, "Heringes", "150")
+    rows += build_departures([(next_stop, at_second, None)], [], now, "school", 8, "Panorama", "151")
+    rows.sort(key=lambda d: d.expected)
+    assert len(rows) == 6  # every trip twice, a minute apart
+    kept = drop_repeats(rows)
+    assert [(d.scheduled.strftime("%H:%M"), d.stop) for d in kept] == [
+        ("10:00", "Heringes"), ("10:30", "Heringes"), ("11:00", "Heringes")]
+    # a different line, or a trip of the other direction, is a different trip and stays
+    other = Route("40020", "20", "A", "Nova Ves", "3", "0")
+    back = Route("40035", "35", "A", "Centrum", "9", "1")
+    more = rows + build_departures([(other, at_second, None)], [], now, "school", 8, "Panorama", "151")
+    more += build_departures([(back, at_second, None)], [], now, "school", 8, "Panorama", "151")
+    more.sort(key=lambda d: d.expected)
+    assert len(drop_repeats(more)) == 3 + 3 + 3  # 35 outbound once, line 20, 35 the other way
+
+
+def test_the_same_trip_twice_at_one_stop_stays():
+    # a loop line passes one stop twice: both rows are real
+    route = Route("40035", "35", "A", "Loop", "3", "0")
+    table = Timetable([], {"school": [("1", 600), ("1", 640)], "holidays": [], "free": []})
+    now = datetime(2026, 10, 23, 9, 50, tzinfo=TZ)
+    rows = build_departures([(route, table, None)], [], now, "school", 8, "Stop", "42")
+    assert len(drop_repeats(rows)) == 2
 
 
 def test_live_delay_is_applied_to_the_matching_trip_only():

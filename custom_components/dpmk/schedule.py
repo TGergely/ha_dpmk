@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from bisect import bisect_left, bisect_right
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import date, datetime, timedelta
 from functools import cached_property
 from math import asin, cos, radians, sin, sqrt
@@ -49,6 +49,7 @@ class Departure:
     vehicle_id: str | None = None  # live vehicle serving this departure, if matched
     stop: str | None = None  # name of the stop, shown on cards when a place has several
     stop_id: str | None = None
+    trip: tuple | None = field(default=None, compare=False)  # (line id, direction, trip id, day): one vehicle trip
 
     @cached_property
     def expected(self) -> datetime:
@@ -169,6 +170,21 @@ def _trips_by_start(origin: Timetable, dtype: str) -> dict[int, list[str]]:
     return origin._cache[key]
 
 
+def drop_repeats(departures: list[Departure]) -> list[Departure]:
+    """One row per vehicle trip for a place with several stops, in the order given (soonest first).
+
+    A bus that passes two stops of the place appears once for each of them, a minute or two apart.
+    The first (soonest) stop is kept. The same trip twice at one stop (a loop line passing twice) stays.
+    """
+    first_stop: dict[tuple, str | None] = {}
+    out = []
+    for d in departures:
+        if d.trip is not None and first_stop.setdefault(d.trip, d.stop_id) != d.stop_id:
+            continue
+        out.append(d)
+    return out
+
+
 def build_departures(
     routes: list[tuple[Route, Timetable, Timetable | None]],
     vehicles: list[dict],
@@ -222,7 +238,7 @@ def build_departures(
         result.append(
             Departure(
                 route.line, route.line_type, route.destination, scheduled, delay, vehicle_id,
-                stop_name, stop_id,
+                stop_name, stop_id, (route.line_id, route.direction, conn, offset),
             )
         )
         seen.add((ri, conn, offset))

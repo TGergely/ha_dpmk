@@ -45,6 +45,7 @@ from .const import (
 )
 from .schedule import (
     build_departures,
+    drop_repeats,
     classify_movement,
     distance_m,
     index_vehicles,
@@ -390,6 +391,7 @@ class DpmkCoordinator(DataUpdateCoordinator[dict]):
                 stop_name=self._names.get(stop_id), stop_id=stop_id, live=live, extra_live=True,
             )
         everything.sort(key=lambda d: d.expected)
+        everything = drop_repeats(everything)  # a bus passing two stops of the place is one row
         departures = everything[:max_rows]
 
         # for every running vehicle: when it reaches the first of our stops it is heading to

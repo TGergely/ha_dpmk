@@ -4,6 +4,11 @@ All notable changes to this project are listed here. The version number lives on
 `custom_components/dpmk/manifest.json`. While the number starts with 0, new features may still
 change how things work.
 
+## 0.4.10 - 2026-12-03
+
+- **Fix: the same bus listed twice.** For a place with several stops (for example Heringeš and Panoráma), a bus
+  that passes two of them was shown once for each, a minute apart. It is now shown once, at the first stop.
+
 ## 0.4.9 - 2026-11-28
 
 - **Two changes.** When a search with at most one change finds nothing, the planner now also looks for trips with
