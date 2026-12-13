@@ -234,4 +234,6 @@ class DpmkApi:
 
     async def get_vehicles(self) -> list[dict]:
         resp = await self._get("/api/cp/map")
-        return await resp.json(content_type=None)
+        data = await resp.json(content_type=None)
+        # the server sometimes answers with an empty body or `null`: no vehicles, not an error
+        return data if isinstance(data, list) else []
