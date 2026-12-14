@@ -4,6 +4,11 @@ All notable changes to this project are listed here. The version number lives on
 `custom_components/dpmk/manifest.json`. While the number starts with 0, new features may still
 change how things work.
 
+## 0.4.12 - 2026-12-14
+
+- **Preview in the card picker.** The departures, map and route-planner cards now show a live preview when you
+  pick them for a dashboard.
+
 ## 0.4.11 - 2026-12-13
 
 - **Fix: empty live feed.** When the live vehicle feed answered with nothing, the departures refresh failed with an

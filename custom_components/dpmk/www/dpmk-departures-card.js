@@ -1785,7 +1785,7 @@
     ],
   ]) {
     if (!window.customCards.some((c) => c.type === type)) {
-      window.customCards.push({ type, name, description, preview: false });
+      window.customCards.push({ type, name, description, preview: true });
     }
   }
 })();
